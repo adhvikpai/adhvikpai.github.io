@@ -12,6 +12,7 @@
     --muted: #6E7075;
     --accent: #2C5464;
     --hairline: #E3E1DA;
+    --underline: rgba(44, 84, 100, 0.35);
     --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
   }
 
@@ -81,17 +82,25 @@
     max-width: 34rem;
   }
 
+  /* links: a faint line sits under the text, and a solid one sweeps across it on hover */
   a {
     color: var(--accent);
-    text-decoration: underline;
-    text-decoration-color: rgba(44, 84, 100, 0.35);
-    text-underline-offset: 2px;
-    transition: text-decoration-color 0.15s ease;
+    text-decoration: none;
+    padding-bottom: 1px;
+    background-image:
+      linear-gradient(currentColor, currentColor),
+      linear-gradient(var(--underline), var(--underline));
+    background-repeat: no-repeat;
+    background-position: 0 100%, 0 100%;
+    background-size: 0% 1px, 100% 1px;
+    -webkit-box-decoration-break: clone;
+    box-decoration-break: clone;
+    transition: background-size 0.4s var(--ease);
   }
 
   a:hover,
   a:focus-visible {
-    text-decoration-color: var(--accent);
+    background-size: 100% 1px, 100% 1px;
   }
 
   a:focus-visible {
@@ -184,6 +193,7 @@
     .reveal, #net { animation: none; opacity: 1; }
     .divider { animation: none; transform: none; }
     .greeting span { animation: none; }
+    a { transition: none; }
     .contact-links a::after { transition: none; }
   }
 </style>
@@ -223,9 +233,16 @@
   const ctx = canvas.getContext('2d');
   const motion = window.matchMedia('(prefers-reduced-motion: reduce)');
   const RGB = '44, 84, 100';       // same slate-teal as the links
-  const LINK_DIST = 150;
+  const TAU = Math.PI * 2;
+  const LINK_DIST = 150;           // how far apart two nodes can be and still connect
+  const REACH = 170;               // how far the cursor reaches
+  const BURST_REACH = 230;         // how far a click or tap sends signals
+  const MAX_PULSES = 14;
 
-  let w = 0, h = 0, nodes = [], pulses = [], raf = 0, last = 0;
+  // the cursor; k eases between 0 (away) and 1 (here) so effects fade rather than snap
+  const ptr = { x: -9999, y: -9999, on: false, k: 0 };
+
+  let w = 0, h = 0, nodes = [], pulses = [], near = [], raf = 0, last = 0;
 
   function resize() {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -245,15 +262,24 @@
     draw();
   }
 
+  // a pulse runs from a node (a) or a fixed point (pa) to a node (b) or a point (pb)
+  function ends(p) {
+    const s = p.a != null ? nodes[p.a] : p.pa;
+    const e = p.b != null ? nodes[p.b] : p.pb;
+    return s && e ? [s, e] : null;
+  }
+
   function draw() {
     ctx.clearRect(0, 0, w, h);
     const edges = [];
+    const k = ptr.k;
+    const live = k > 0.01;
+    near = [];
 
+    // connections between neighbouring nodes
     for (let i = 0; i < nodes.length; i++) {
       for (let j = i + 1; j < nodes.length; j++) {
-        const dx = nodes[i].x - nodes[j].x;
-        const dy = nodes[i].y - nodes[j].y;
-        const d = Math.hypot(dx, dy);
+        const d = Math.hypot(nodes[i].x - nodes[j].x, nodes[i].y - nodes[j].y);
         if (d < LINK_DIST) {
           edges.push([i, j]);
           ctx.strokeStyle = `rgba(${RGB}, ${0.11 * (1 - d / LINK_DIST)})`;
@@ -266,28 +292,72 @@
       }
     }
 
-    ctx.fillStyle = `rgba(${RGB}, 0.2)`;
-    for (const n of nodes) {
+    // soft halo at the cursor
+    if (live) {
+      const g = ctx.createRadialGradient(ptr.x, ptr.y, 0, ptr.x, ptr.y, 40);
+      g.addColorStop(0, `rgba(${RGB}, ${0.1 * k})`);
+      g.addColorStop(1, `rgba(${RGB}, 0)`);
+      ctx.fillStyle = g;
       ctx.beginPath();
-      ctx.arc(n.x, n.y, 1.8, 0, Math.PI * 2);
+      ctx.arc(ptr.x, ptr.y, 40, 0, TAU);
+      ctx.fill();
+    }
+
+    // nodes, brightening and linking to the cursor when it is close
+    for (let i = 0; i < nodes.length; i++) {
+      const n = nodes[i];
+      let lit = 0;
+      if (live) {
+        const d = Math.hypot(n.x - ptr.x, n.y - ptr.y);
+        if (d < REACH) {
+          lit = (1 - d / REACH) * k;
+          near.push(i);
+          ctx.strokeStyle = `rgba(${RGB}, ${0.3 * lit})`;
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(n.x, n.y);
+          ctx.lineTo(ptr.x, ptr.y);
+          ctx.stroke();
+        }
+      }
+      ctx.fillStyle = `rgba(${RGB}, ${0.2 + 0.4 * lit})`;
+      ctx.beginPath();
+      ctx.arc(n.x, n.y, 1.8 + 1.4 * lit, 0, TAU);
       ctx.fill();
     }
 
     // signals travelling along connections
     for (const p of pulses) {
-      const a = nodes[p.a], b = nodes[p.b];
-      if (!a || !b) continue;
-      const x = a.x + (b.x - a.x) * p.t;
-      const y = a.y + (b.y - a.y) * p.t;
+      if (p.t < 0) continue;
+      const pair = ends(p);
+      if (!pair) continue;
+      const [s, e] = pair;
+      const x = s.x + (e.x - s.x) * p.t;
+      const y = s.y + (e.y - s.y) * p.t;
       const glow = ctx.createRadialGradient(x, y, 0, x, y, 9);
       glow.addColorStop(0, `rgba(${RGB}, 0.45)`);
       glow.addColorStop(1, `rgba(${RGB}, 0)`);
       ctx.fillStyle = glow;
       ctx.beginPath();
-      ctx.arc(x, y, 9, 0, Math.PI * 2);
+      ctx.arc(x, y, 9, 0, TAU);
       ctx.fill();
     }
     return edges;
+  }
+
+  // a click or tap sends signals out from that point to the nearest nodes
+  function burst(x, y) {
+    if (motion.matches) return;
+    nodes
+      .map((n, i) => ({ i, d: Math.hypot(n.x - x, n.y - y) }))
+      .filter(c => c.d < BURST_REACH)
+      .sort((a, b) => a.d - b.d)
+      .slice(0, 6)
+      .forEach(c => {
+        if (pulses.length < MAX_PULSES + 4) {
+          pulses.push({ a: null, pa: { x, y }, b: c.i, pb: null, t: -Math.random() * 0.15 });
+        }
+      });
   }
 
   function frame(now) {
@@ -301,13 +371,22 @@
       if (n.y < -20) n.y = h + 20; else if (n.y > h + 20) n.y = -20;
     }
 
+    ptr.k += ((ptr.on ? 1 : 0) - ptr.k) * Math.min(0.08 * dt, 1);
+    if (ptr.k < 0.005 && !ptr.on) ptr.k = 0;
+
     for (const p of pulses) p.t += 0.012 * dt;
     pulses = pulses.filter(p => p.t < 1);
 
     const edges = draw();
+
+    // now and then a node near the cursor fires a signal toward it
+    if (ptr.k > 0.5 && near.length && pulses.length < MAX_PULSES && Math.random() < 0.05 * dt) {
+      pulses.push({ a: near[Math.floor(Math.random() * near.length)], b: null, pb: ptr, t: 0 });
+    }
+    // and, when the cursor is away, signals wander along the network on their own
     if (edges.length && pulses.length < 4 && Math.random() < 0.02) {
       const [a, b] = edges[Math.floor(Math.random() * edges.length)];
-      pulses.push({ a, b, t: 0 });
+      pulses.push({ a, b, pa: null, pb: null, t: 0 });
     }
 
     raf = requestAnimationFrame(frame);
@@ -332,9 +411,31 @@
     clearTimeout(resizeTimer);
     resizeTimer = setTimeout(resize, 150);
   });
+
+  // mouse and pen follow the cursor; touch has no hover, so a tap sends a burst instead
+  window.addEventListener('pointermove', e => {
+    if (motion.matches || e.pointerType === 'touch') return;
+    ptr.x = e.clientX;
+    ptr.y = e.clientY;
+    ptr.on = true;
+  });
+  window.addEventListener('pointerdown', e => burst(e.clientX, e.clientY));
+  document.addEventListener('mouseout', e => { if (!e.relatedTarget) ptr.on = false; });
+  window.addEventListener('blur', () => { ptr.on = false; });
+
   document.addEventListener('visibilitychange', () => (document.hidden ? stop() : start()));
-  motion.addEventListener('change', () => { stop(); if (motion.matches) draw(); else start(); });
+  motion.addEventListener('change', () => {
+    stop();
+    ptr.on = false;
+    ptr.k = 0;
+    pulses = [];
+    if (motion.matches) draw(); else start();
+  });
 })();
 </script>
 </body>
 </html>
+
+
+
+ 
